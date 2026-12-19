@@ -331,16 +331,19 @@ the configured query limit for you*) without deleting anything. `run_tools/eos_r
 deletion into smaller chunks:
 
 ```bash
-python3 FLAF/run_tools/eos_rm.py /eos/uscms/store/user/lpcflaf/HH_bbWW/XHHbbWW           # dry run
-python3 FLAF/run_tools/eos_rm.py /eos/uscms/store/user/lpcflaf/HH_bbWW/XHHbbWW --apply   # delete
-python3 FLAF/run_tools/eos_rm.py root://eoshome-k.cern.ch//eos/user/k/kandroso/old --apply
+python3 FLAF/run_tools/eos_rm.py --endpoint root://cmseos.fnal.gov \
+  --path /eos/uscms/store/user/lpcflaf/HH_bbWW/XHHbbWW --dry-run
+python3 FLAF/run_tools/eos_rm.py --endpoint root://cmseos.fnal.gov \
+  --path /eos/uscms/store/user/lpcflaf/HH_bbWW/XHHbbWW
+python3 FLAF/run_tools/eos_rm.py --endpoint root://eoshome-k.cern.ch \
+  --path /eos/user/k/kandroso/old
 ```
 
-The folder is given as an EOS path on `--mgm` (default `root://cmseos.fnal.gov`) or as a
-`root://host//eos/...` URL. Without `--apply` nothing is deleted: the script prints the directory,
-file and size totals from EOS metadata, the owner and recycle policy, and runs the precondition
-checks. It needs the `eos` and `xrdfs` clients (lxplus, cmslpc), a valid grid proxy and Python 3.9
-or later (standard library only).
+Both `--endpoint` (`root://<host>[:<port>]`) and `--path` (`/eos/...`) are required; the tool never
+guesses an endpoint. By default the deletion is applied immediately; pass `--dry-run` to print the
+directory, file and size totals from EOS metadata, the owner and recycle policy, and run the
+precondition checks without deleting anything. The script needs the `eos` and `xrdfs` clients
+(lxplus, cmslpc), a valid grid proxy and Python 3.9 or later (standard library only).
 
 **How it deletes.** The script reads O(1) directory metadata (`eos fileinfo -m`) to descend only
 through subtrees larger than `--max-files` (default 10 000) or `--max-dirs` (default 5 000), and
@@ -361,5 +364,5 @@ without a recycle bin EOS deletes unlocked siblings in that chunk first, and an 
 subdirectory inside an open chunk can be removed with its parent). `Ctrl-C`, `SIGTERM`, `SIGHUP`
 and `Ctrl-Z` stop cleanly once in-flight requests finish, without starting queued work in the
 current wave (exit code 3); rerunning the same command resumes from what remains. On FNAL EOS there
-is no recycle bin, so deletion with `--apply` is permanent. Never use this tool to clear outputs of
-an active LAW run — use a fresh `--version` or `law run ... --remove-output` instead.
+is no recycle bin, so deletion (without `--dry-run`) is permanent. Never use this tool to clear
+outputs of an active LAW run — use a fresh `--version` or `law run ... --remove-output` instead.

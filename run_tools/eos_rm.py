@@ -19,8 +19,8 @@ This tool splits the deletion into smaller chunks:
   with `rmdir`.
 
 Safety and interruption:
-- Dry run by default: prints the target summary and checks preconditions without deleting
-  anything. Pass `--apply` to delete.
+- Deletes by default; pass `--dry-run` to inspect metadata and run precondition checks without
+  deleting anything.
 - Refuses targets shallower than 4 path components (matching EOS's own confirmation guard),
   non-directories (files and symlinks), locked (`z:i` immutable) targets, parents or visited
   subdirectories, and parents whose ACL or sticky bit forbids removing another owner's folder.
@@ -29,11 +29,11 @@ Safety and interruption:
   without starting queued work; rerunning the same command resumes from what remains.
 
 Usage:
-  eos_rm.py <folder> [--mgm URL] [--apply] [--jobs N] [--max-files N] [--max-dirs N]
+  eos_rm.py --endpoint URL --path /eos/... [--dry-run] [--jobs N] [--max-files N] [--max-dirs N]
 
-<folder> is an EOS path (/eos/...) on --mgm (default root://cmseos.fnal.gov) or a
-root://<host>//eos/... URL. Needs the eos and xrdfs clients and a valid grid proxy; uses only
-the Python standard library (Python 3.9+).
+Both `--endpoint` (e.g. `root://cmseos.fnal.gov`) and `--path` (`/eos/...`) are required.
+Needs the `eos` and `xrdfs` clients and a valid grid proxy; uses only the Python standard
+library (Python 3.9+).
 """
 
 import argparse
@@ -47,7 +47,6 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-DEFAULT_MGM = "root://cmseos.fnal.gov"
 DEFAULT_JOBS = 4
 DEFAULT_MAX_FILES = 10_000
 DEFAULT_MAX_DIRS = 5_000
@@ -91,7 +90,7 @@ _E2BIG_PATTERNS = (
     "find results are limited",
 )
 
-_XRDFS_BATCH_RESULT = re.compile(r"^rm (.+) : \[(SUCCESS|ERROR|FATAL)\](.*)$")
+_XRDFS_BATCH_RESULT = re.compile(r"^rm (.+?) : \[(SUCCESS|ERROR|FATAL)\](.*)$")
 
 
 class RmError(Exception):
@@ -961,30 +960,28 @@ class Remover:
 # ---------------------------------------------------------------- entry point
 
 
-def split_target(folder, mgm):
-    mgm = mgm.rstrip("/")
-    m = re.match(r"^(root://[^/]+)/+(.*)$", folder)
-    if m:
-        mgm, rest = m.groups()
-        folder = "/" + rest.lstrip("/")
-    elif folder.startswith("/"):
-        folder = "/" + folder.lstrip("/")
-    if not re.match(r"^root://[^/]+$", mgm):
-        raise Refused(f"{mgm}: expected an EOS MGM URL root://<host>[:<port>]")
-    if not folder.startswith("/eos/"):
+def validate_target(endpoint, path):
+    endpoint = endpoint.rstrip("/")
+    if not re.match(r"^root://[^/]+$", endpoint):
         raise Refused(
-            f"{folder}: expected an EOS path /eos/... or a root://host//eos/... URL"
+            f"{endpoint}: expected an EOS endpoint URL root://<host>[:<port>]"
         )
-    norm = posixpath.normpath(folder)
+    if path.startswith("/"):
+        path = "/" + path.lstrip("/")
+    if not path.startswith("/eos/"):
+        raise Refused(
+            f"{path}: expected an EOS path /eos/... (pass the endpoint via --endpoint)"
+        )
+    norm = posixpath.normpath(path)
     if not norm.startswith("/eos/"):
-        raise Refused(f"{folder}: normalized path {norm} escapes /eos/")
+        raise Refused(f"{path}: normalized path {norm} escapes /eos/")
     parts = [p for p in norm.split("/") if p]
     if len(parts) < MIN_PATH_DEPTH:
         raise Refused(
             f"{norm}: path has only {len(parts)} components (minimum {MIN_PATH_DEPTH}); "
             "refusing to delete a top-level EOS directory"
         )
-    return mgm, norm
+    return endpoint, norm
 
 
 def check_preconditions(eos, path):
@@ -1036,7 +1033,7 @@ def check_preconditions(eos, path):
     return uid, gid, info, parent
 
 
-def run_rm(eos, path, apply, jobs, max_files, max_dirs, stop=None):
+def run_rm(eos, path, dry_run, jobs, max_files, max_dirs, stop=None):
     stop = stop or NoStop()
     uid, gid, info, parent = check_preconditions(eos, path)
 
@@ -1056,8 +1053,8 @@ def run_rm(eos, path, apply, jobs, max_files, max_dirs, stop=None):
         log(
             "note: no sys.recycle attribute on target or parent (deletion is permanent)"
         )
-    if not apply:
-        log("dry run: nothing deleted (add --apply)")
+    if dry_run:
+        log("dry run: nothing deleted")
         return
 
     start = time.time()
@@ -1092,13 +1089,20 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "folder", help="EOS path (/eos/...) or root://<host>//eos/... URL"
+        "--endpoint",
+        required=True,
+        metavar="URL",
+        help="EOS MGM endpoint URL, e.g. root://cmseos.fnal.gov",
     )
     parser.add_argument(
-        "--mgm", default=DEFAULT_MGM, help="EOS MGM URL (default %(default)s)"
+        "--path",
+        required=True,
+        help="EOS directory path to remove, e.g. /eos/...",
     )
     parser.add_argument(
-        "--apply", action="store_true", help="delete the folder (default: dry run)"
+        "--dry-run",
+        action="store_true",
+        help="check preconditions and print metadata without deleting",
     )
     parser.add_argument(
         "--jobs",
@@ -1121,13 +1125,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        mgm, folder = split_target(args.folder, args.mgm)
+        endpoint, folder = validate_target(args.endpoint, args.path)
         with StopSignals() as stop:
-            eos = EosClient(mgm, stop=stop)
+            eos = EosClient(endpoint, stop=stop)
             run_rm(
                 eos,
                 folder,
-                apply=args.apply,
+                dry_run=args.dry_run,
                 jobs=args.jobs,
                 max_files=args.max_files,
                 max_dirs=args.max_dirs,

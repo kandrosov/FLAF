@@ -25,7 +25,7 @@ from FLAF.run_tools.eos_rm import (
     is_immutable,
     parse_fileinfo,
     run_rm,
-    split_target,
+    validate_target,
 )
 
 ME, OTHER, GID = 44535, 55679, 5063
@@ -277,51 +277,57 @@ class FakeEos:
 
 
 class TestParsingAndValidation(unittest.TestCase):
-    def test_split_target_forms(self):
+    def test_validate_target_forms(self):
         self.assertEqual(
-            split_target(
-                "/eos/uscms/store/user/lpcflaf/HH_bbWW/XHHbbWW/",
+            validate_target(
                 "root://cmseos.fnal.gov",
+                "/eos/uscms/store/user/lpcflaf/HH_bbWW/XHHbbWW/",
             ),
             ("root://cmseos.fnal.gov", "/eos/uscms/store/user/lpcflaf/HH_bbWW/XHHbbWW"),
         )
         self.assertEqual(
-            split_target(
-                "root://cmseos.fnal.gov//eos/uscms/store/user/foo/", "root://other"
+            validate_target(
+                "root://eoshome-k.cern.ch/",
+                "//eos/home-k/kandroso/tmp/",
             ),
-            ("root://cmseos.fnal.gov", "/eos/uscms/store/user/foo"),
-        )
-        self.assertEqual(
-            split_target(
-                "root://eoshome-k.cern.ch/eos/user/k/kandroso/tmp",
-                "root://cmseos.fnal.gov",
-            ),
-            ("root://eoshome-k.cern.ch", "/eos/user/k/kandroso/tmp"),
-        )
-        self.assertEqual(
-            split_target("//eos/home-k/kandroso/tmp/", "root://eoshome-k.cern.ch/"),
             ("root://eoshome-k.cern.ch", "/eos/home-k/kandroso/tmp"),
         )
-
-    def test_split_target_refusals(self):
-        for bad, mgm in (
-            (
-                "davs://cmseos.fnal.gov:9000/eos/uscms/store/user/x",
-                "root://cmseos.fnal.gov",
+        self.assertEqual(
+            validate_target(
+                "root://cmseos.fnal.gov:1094",
+                "/eos/uscms/store/user/foo",
             ),
-            ("relative/eos/a/b/c", "root://cmseos.fnal.gov"),
-            ("/store/user/lpcflaf/x", "root://cmseos.fnal.gov"),
-            ("/eos", "root://cmseos.fnal.gov"),
-            ("/eos/uscms", "root://cmseos.fnal.gov"),
-            ("/eos/uscms/store", "root://cmseos.fnal.gov"),
-            ("/eos/home-k/kandroso", "root://eoshome-k.cern.ch"),
-            ("/eos/uscms/store/user/../../../../etc/passwd", "root://cmseos.fnal.gov"),
-            ("/eos/uscms/store/user/x", "davs://cmseos.fnal.gov"),
-            ("/eos/uscms/store/user/x", "cmseos.fnal.gov"),
+            ("root://cmseos.fnal.gov:1094", "/eos/uscms/store/user/foo"),
+        )
+
+    def test_validate_target_refusals(self):
+        for endpoint, bad_path in (
+            (
+                "root://cmseos.fnal.gov",
+                "root://cmseos.fnal.gov//eos/uscms/store/user/x",
+            ),
+            (
+                "root://cmseos.fnal.gov",
+                "davs://cmseos.fnal.gov:9000/eos/uscms/store/user/x",
+            ),
+            ("root://cmseos.fnal.gov", "relative/eos/a/b/c"),
+            ("root://cmseos.fnal.gov", "/store/user/lpcflaf/x"),
+            ("root://cmseos.fnal.gov", "/eos"),
+            ("root://cmseos.fnal.gov", "/eos/uscms"),
+            ("root://cmseos.fnal.gov", "/eos/uscms/store"),
+            ("root://eoshome-k.cern.ch", "/eos/home-k/kandroso"),
+            (
+                "root://cmseos.fnal.gov",
+                "/eos/uscms/store/user/../../../../etc/passwd",
+            ),
+            ("davs://cmseos.fnal.gov", "/eos/uscms/store/user/x"),
+            ("cmseos.fnal.gov", "/eos/uscms/store/user/x"),
+            ("root://", "/eos/uscms/store/user/x"),
+            ("root://cmseos.fnal.gov/extra", "/eos/uscms/store/user/x"),
         ):
-            with self.subTest(bad=bad, mgm=mgm):
+            with self.subTest(endpoint=endpoint, bad_path=bad_path):
                 with self.assertRaises(Refused):
-                    split_target(bad, mgm)
+                    validate_target(endpoint, bad_path)
 
     def test_parse_fileinfo_real_outputs(self):
         # Recorded verbatim from cmseos.fnal.gov (EOS 5.3.38)
@@ -402,18 +408,22 @@ class TestPreconditions(unittest.TestCase):
         self.eos.add_dir(f"{self.target}/sub", uid=OTHER)
         self.eos.add_file(f"{self.target}/sub/a.root", uid=OTHER, size=1000)
         before = self.eos.snapshot()
-        run_rm(self.eos, self.target, apply=False, jobs=2, max_files=10, max_dirs=5)
+        run_rm(self.eos, self.target, dry_run=True, jobs=2, max_files=10, max_dirs=5)
         self.assertEqual(self.eos.snapshot(), before)
 
     def test_refuses_missing_file_symlink_locked_and_acl(self):
         # Missing
         with self.assertRaises(Refused):
-            run_rm(self.eos, self.target, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(
+                self.eos, self.target, dry_run=False, jobs=2, max_files=10, max_dirs=5
+            )
 
         # Regular file
         self.eos.add_file(self.target)
         with self.assertRaises(Refused) as ctx:
-            run_rm(self.eos, self.target, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(
+                self.eos, self.target, dry_run=False, jobs=2, max_files=10, max_dirs=5
+            )
         self.assertIn("file", str(ctx.exception))
         del self.eos.nodes[self.target]
 
@@ -424,7 +434,9 @@ class TestPreconditions(unittest.TestCase):
         self.eos.add_symlink(self.target, real)
         before = self.eos.snapshot()
         with self.assertRaises(Refused) as ctx:
-            run_rm(self.eos, self.target, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(
+                self.eos, self.target, dry_run=False, jobs=2, max_files=10, max_dirs=5
+            )
         self.assertIn("symlink", str(ctx.exception))
         self.assertEqual(self.eos.snapshot(), before)
         del self.eos.nodes[self.target]
@@ -434,7 +446,9 @@ class TestPreconditions(unittest.TestCase):
         self.eos.add_file(f"{self.target}/keep.root")
         before = self.eos.snapshot()
         with self.assertRaises(Refused) as ctx:
-            run_rm(self.eos, self.target, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(
+                self.eos, self.target, dry_run=False, jobs=2, max_files=10, max_dirs=5
+            )
         self.assertIn("locked", str(ctx.exception))
         self.assertEqual(self.eos.snapshot(), before)
 
@@ -445,7 +459,7 @@ class TestPreconditions(unittest.TestCase):
         self.eos.add_dir(child, acl=TEMPLATE)
         before = self.eos.snapshot()
         with self.assertRaises(Refused) as ctx:
-            run_rm(self.eos, child, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(self.eos, child, dry_run=False, jobs=2, max_files=10, max_dirs=5)
         self.assertIn("parent", str(ctx.exception))
         self.assertEqual(self.eos.snapshot(), before)
 
@@ -457,14 +471,16 @@ class TestPreconditions(unittest.TestCase):
         self.eos.add_file(f"{other_child}/f.root", uid=OTHER)
         before = self.eos.snapshot()
         with self.assertRaises(Refused):
-            run_rm(self.eos, other_child, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(
+                self.eos, other_child, dry_run=False, jobs=2, max_files=10, max_dirs=5
+            )
         self.assertEqual(self.eos.snapshot(), before)
 
         # Parent !d without +d and target owned by ME -> allowed (Remdir.cc:178)
         my_child = f"{weak_parent}/my_child"
         self.eos.add_dir(my_child, uid=ME, acl=TEMPLATE)
         self.eos.add_file(f"{my_child}/f.root", uid=ME)
-        run_rm(self.eos, my_child, apply=True, jobs=2, max_files=10, max_dirs=5)
+        run_rm(self.eos, my_child, dry_run=False, jobs=2, max_files=10, max_dirs=5)
         self.assertNotIn(my_child, self.eos.nodes)
 
         # Sticky parent and target owned by OTHER -> refused
@@ -475,7 +491,9 @@ class TestPreconditions(unittest.TestCase):
         self.eos.add_file(f"{sticky_child}/f.root", uid=OTHER)
         before = self.eos.snapshot()
         with self.assertRaises(Refused):
-            run_rm(self.eos, sticky_child, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(
+                self.eos, sticky_child, dry_run=False, jobs=2, max_files=10, max_dirs=5
+            )
         self.assertEqual(self.eos.snapshot(), before)
 
         # Parent is a symlink -> clear refusal mentioning symlink
@@ -484,7 +502,7 @@ class TestPreconditions(unittest.TestCase):
         self.eos.add_symlink(sym_parent, real)
         self.eos.add_dir(under_sym)
         with self.assertRaises(Refused) as ctx:
-            run_rm(self.eos, under_sym, apply=True, jobs=2, max_files=10, max_dirs=5)
+            run_rm(self.eos, under_sym, dry_run=False, jobs=2, max_files=10, max_dirs=5)
         self.assertIn("symlink", str(ctx.exception))
 
 
@@ -513,7 +531,7 @@ class TestRemovalShapes(unittest.TestCase):
         eos.add_file(f"{keep}/important.root", uid=ME)
         self._populate_xhhbbww_like(eos, target)
 
-        run_rm(eos, target, apply=True, jobs=4, max_files=30, max_dirs=15)
+        run_rm(eos, target, dry_run=False, jobs=4, max_files=30, max_dirs=15)
 
         self.assertFalse(
             any(p == target or p.startswith(target + "/") for p in eos.nodes)
@@ -529,7 +547,7 @@ class TestRemovalShapes(unittest.TestCase):
             eos.add_file(f"{target}/file_{i:04d}.root")
 
         with mock.patch.object(eos_rm, "FILE_BATCH_SIZE", 17):
-            run_rm(eos, target, apply=True, jobs=4, max_files=20, max_dirs=10)
+            run_rm(eos, target, dry_run=False, jobs=4, max_files=20, max_dirs=10)
 
         self.assertNotIn(target, eos.nodes)
         batch_ops = [op for op in eos.ops if op[0] == "rm_files_batch"]
@@ -546,7 +564,7 @@ class TestRemovalShapes(unittest.TestCase):
         for i in range(45):
             eos.add_file(f"{target}/direct_{i}.root")
 
-        run_rm(eos, target, apply=True, jobs=4, max_files=15, max_dirs=10)
+        run_rm(eos, target, dry_run=False, jobs=4, max_files=15, max_dirs=10)
         self.assertFalse(
             any(p == target or p.startswith(target + "/") for p in eos.nodes)
         )
@@ -563,7 +581,7 @@ class TestRemovalShapes(unittest.TestCase):
                 eos.add_file(f"{d}/x.root")
 
         with mock.patch.object(eos_rm, "DIR_WAVE_MIN", 16):
-            run_rm(eos, target, apply=True, jobs=2, max_files=100, max_dirs=20)
+            run_rm(eos, target, dry_run=False, jobs=2, max_files=100, max_dirs=20)
 
         self.assertFalse(
             any(p == target or p.startswith(target + "/") for p in eos.nodes)
@@ -582,7 +600,7 @@ class TestRemovalShapes(unittest.TestCase):
         for i in range(25):
             eos.add_file(f"{target}/big_leaf/f_{i}.root")
 
-        run_rm(eos, target, apply=True, jobs=2, max_files=1000, max_dirs=1000)
+        run_rm(eos, target, dry_run=False, jobs=2, max_files=1000, max_dirs=1000)
 
         self.assertFalse(
             any(p == target or p.startswith(target + "/") for p in eos.nodes)
@@ -600,7 +618,7 @@ class TestRemovalShapes(unittest.TestCase):
             eos, target, n_produced=2, n_staging=3, files_per_leaf=12
         )
 
-        run_rm(eos, target, apply=True, jobs=2, max_files=100, max_dirs=100)
+        run_rm(eos, target, dry_run=False, jobs=2, max_files=100, max_dirs=100)
         self.assertFalse(
             any(p == target or p.startswith(target + "/") for p in eos.nodes)
         )
@@ -619,7 +637,7 @@ class TestRemovalShapes(unittest.TestCase):
         for i in range(10):
             eos.add_file(f"{target}/f_{i}.root")
 
-        run_rm(eos, target, apply=True, jobs=2, max_files=3, max_dirs=3)
+        run_rm(eos, target, dry_run=False, jobs=2, max_files=3, max_dirs=3)
 
         self.assertFalse(
             any(p == target or p.startswith(target + "/") for p in eos.nodes)
@@ -640,13 +658,13 @@ class TestRemovalShapes(unittest.TestCase):
         # Subdivided (max_files=5): locked_sub caught by fileinfo before deleting wave
         before = eos.snapshot()
         with self.assertRaises(RmError) as ctx:
-            run_rm(eos, target, apply=True, jobs=2, max_files=5, max_dirs=5)
+            run_rm(eos, target, dry_run=False, jobs=2, max_files=5, max_dirs=5)
         self.assertIn("locked", str(ctx.exception))
         self.assertEqual(eos.snapshot(), before)
 
         # Un-subdivided (max_files=100): eos rm -r fails on locked_sub and raises RmError
         with self.assertRaises(RmError):
-            run_rm(eos, target, apply=True, jobs=2, max_files=100, max_dirs=100)
+            run_rm(eos, target, dry_run=False, jobs=2, max_files=100, max_dirs=100)
         self.assertIn(f"{target}/locked_sub/keep.root", eos.nodes)
 
     def test_child_owned_by_other_under_weak_acl_parent_fails_before_emptying(self):
@@ -659,7 +677,7 @@ class TestRemovalShapes(unittest.TestCase):
 
         before = eos.snapshot()
         with self.assertRaises(RmError):
-            run_rm(eos, target, apply=True, jobs=2, max_files=5, max_dirs=5)
+            run_rm(eos, target, dry_run=False, jobs=2, max_files=5, max_dirs=5)
         self.assertEqual(eos.snapshot(), before)
 
     def test_interrupt_and_resume_converges(self):
@@ -682,7 +700,7 @@ class TestRemovalShapes(unittest.TestCase):
 
         # Count total mutating operations in one uninterrupted run
         baseline = make_tree()
-        run_rm(baseline, target, apply=True, jobs=1, max_files=12, max_dirs=10)
+        run_rm(baseline, target, dry_run=False, jobs=1, max_files=12, max_dirs=10)
         mut_ops = {"rm_recursive", "rmdir", "rm_files_batch"}
         total_mut = sum(1 for op, _ in baseline.ops if op in mut_ops)
         self.assertGreater(total_mut, 5)
@@ -712,7 +730,7 @@ class TestRemovalShapes(unittest.TestCase):
                 run_rm(
                     eos,
                     target,
-                    apply=True,
+                    dry_run=False,
                     jobs=1,
                     max_files=12,
                     max_dirs=10,
@@ -721,7 +739,7 @@ class TestRemovalShapes(unittest.TestCase):
             # Target partially deleted (still exists), resume without hook finishes cleanly
             self.assertIn(target, eos.nodes)
             eos.hook = None
-            run_rm(eos, target, apply=True, jobs=2, max_files=12, max_dirs=10)
+            run_rm(eos, target, dry_run=False, jobs=2, max_files=12, max_dirs=10)
             self.assertFalse(
                 any(p == target or p.startswith(target + "/") for p in eos.nodes)
             )
@@ -757,7 +775,9 @@ class TestRemovalShapes(unittest.TestCase):
 
         eos.hook = on_rm
         with self.assertRaises(Interrupted):
-            run_rm(eos, target, apply=True, jobs=1, max_files=5, max_dirs=5, stop=stop)
+            run_rm(
+                eos, target, dry_run=False, jobs=1, max_files=5, max_dirs=5, stop=stop
+            )
         self.assertEqual(len(rm_calls), 1)
         remaining_subs = [
             p
@@ -777,7 +797,9 @@ class TestRemovalShapes(unittest.TestCase):
 
         eos.hook = on_fi
         with self.assertRaises(Interrupted):
-            run_rm(eos, target, apply=True, jobs=1, max_files=5, max_dirs=5, stop=stop2)
+            run_rm(
+                eos, target, dry_run=False, jobs=1, max_files=5, max_dirs=5, stop=stop2
+            )
         self.assertEqual(len(fi_calls), 1)
 
 
@@ -1076,19 +1098,44 @@ class TestEosClient(unittest.TestCase):
         self.assertIn("not found in PATH", str(ctx.exception))
 
     def test_cli_exit_codes_and_arg_validation(self):
-        with self.assertRaises(SystemExit):
-            eos_rm.main(["/eos/a/b/c/d", "--jobs", "0"])
-        with self.assertRaises(SystemExit):
-            eos_rm.main(["/eos/a/b/c/d", "--max-files", "0"])
+        ep = "root://cmseos.fnal.gov"
+        # --endpoint and --path are required; positional path and --apply are rejected
+        for bad_argv in (
+            ["--path", "/eos/a/b/c/d"],
+            ["--endpoint", ep],
+            ["/eos/a/b/c/d"],
+            ["--endpoint", ep, "/eos/a/b/c/d"],
+            ["--endpoint", ep, "--path", "/eos/a/b/c/d", "--apply"],
+            ["--endpoint", ep, "--path", "/eos/a/b/c/d", "--jobs", "0"],
+            ["--endpoint", ep, "--path", "/eos/a/b/c/d", "--max-files", "0"],
+        ):
+            with self.subTest(bad_argv=bad_argv):
+                with self.assertRaises(SystemExit):
+                    eos_rm.main(bad_argv)
         # Refused shallow path -> exit code 2
-        self.assertEqual(eos_rm.main(["/eos/uscms/store"]), 2)
-        # StopSignals marks interrupted -> exit code 3
+        self.assertEqual(
+            eos_rm.main(["--endpoint", ep, "--path", "/eos/uscms/store"]), 2
+        )
+        # Default executes deletion (dry_run=False); --dry-run sets dry_run=True
+        with mock.patch.object(eos_rm, "run_rm", return_value=None) as m_rm:
+            self.assertEqual(
+                eos_rm.main(["--endpoint", ep, "--path", "/eos/a/b/c/d"]), 0
+            )
+            self.assertFalse(m_rm.call_args.kwargs["dry_run"])
+            self.assertEqual(
+                eos_rm.main(["--endpoint", ep, "--path", "/eos/a/b/c/d", "--dry-run"]),
+                0,
+            )
+            self.assertTrue(m_rm.call_args.kwargs["dry_run"])
+        # StopSignals marks interrupted -> exit code 3; RmError -> exit code 1
         with mock.patch.object(eos_rm, "run_rm", side_effect=Interrupted("SIGINT")):
-            self.assertEqual(eos_rm.main(["/eos/a/b/c/d", "--apply"]), 3)
+            self.assertEqual(
+                eos_rm.main(["--endpoint", ep, "--path", "/eos/a/b/c/d"]), 3
+            )
         with mock.patch.object(eos_rm, "run_rm", side_effect=RmError("boom")):
-            self.assertEqual(eos_rm.main(["/eos/a/b/c/d", "--apply"]), 1)
-        with mock.patch.object(eos_rm, "run_rm", return_value=None):
-            self.assertEqual(eos_rm.main(["/eos/a/b/c/d"]), 0)
+            self.assertEqual(
+                eos_rm.main(["--endpoint", ep, "--path", "/eos/a/b/c/d"]), 1
+            )
 
     def test_stop_signals_handler(self):
         with eos_rm.StopSignals() as stop:
